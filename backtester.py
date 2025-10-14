@@ -222,6 +222,7 @@ class BacktestEngine:
                 raise ValueError("Dataframe must contain a 'Date' column.")
             df['Date'] = pd.to_datetime(df['Date'])
             df.set_index('Date', inplace=True)
+            df.sort_index(inplace=True) # Sort by date to ensure index is monotonic
 
             # Filter data based on the specified date range
             start_date = self.params_config['backtest']['start_date']
@@ -254,6 +255,7 @@ class BacktestEngine:
         equity = trade_params['initial_capital']
         position = 0  # 0: flat, 1: long, -1: short
         entry_price = 0.0
+        entry_time = None
         trade_log = []
 
         # 4. Loop through each bar of data
@@ -261,24 +263,41 @@ class BacktestEngine:
             row = signals_df.iloc[i]
 
             # --- Handle Exits First ---
-            if position == 1 and row['long_exit_signal']:
-                exit_price = row['Close'] # Simplified exit logic
-                pnl = (exit_price - entry_price) / entry_price
-                trade_log.append({
-                    'Entry Time': entry_time, 'Exit Time': row.name,
-                    'Position': 'Long', 'Entry Price': entry_price,
-                    'Exit Price': exit_price, 'PnL': pnl
-                })
-                position = 0
-            elif position == -1 and row['short_exit_signal']:
-                exit_price = row['Close']
-                pnl = (entry_price - exit_price) / entry_price
-                trade_log.append({
-                    'Entry Time': entry_time, 'Exit Time': row.name,
-                    'Position': 'Short', 'Entry Price': entry_price,
-                    'Exit Price': exit_price, 'PnL': pnl
-                })
-                position = 0
+            if position != 0:
+                exit_reason = None
+                # Check for stop loss, take profit, or signal-based exit
+                if position == 1: # Long position
+                    if risk_params['enable_stop_loss'] and row['Low'] <= entry_price * (1 - risk_params['stop_loss_pct']):
+                        exit_price = row['Low'] # Exit at the low of the bar
+                        exit_reason = 'Stop Loss'
+                    elif risk_params['enable_take_profit'] and row['High'] >= entry_price * (1 + risk_params['take_profit_pct']):
+                        exit_price = row['High'] # Exit at the high of the bar
+                        exit_reason = 'Take Profit'
+                    elif row['long_exit_signal']:
+                        exit_price = row['Close']
+                        exit_reason = 'Exit Signal'
+
+                elif position == -1: # Short position
+                    if risk_params['enable_stop_loss'] and row['High'] >= entry_price * (1 + risk_params['stop_loss_pct']):
+                        exit_price = row['High'] # Exit at the high of the bar
+                        exit_reason = 'Stop Loss'
+                    elif risk_params['enable_take_profit'] and row['Low'] <= entry_price * (1 - risk_params['take_profit_pct']):
+                        exit_price = row['Low'] # Exit at the low of the bar
+                        exit_reason = 'Take Profit'
+                    elif row['short_exit_signal']:
+                        exit_price = row['Close']
+                        exit_reason = 'Exit Signal'
+
+                if exit_reason:
+                    pnl = (exit_price - entry_price) / entry_price if position == 1 else (entry_price - exit_price) / entry_price
+                    trade_log.append({
+                        'Entry Time': entry_time, 'Exit Time': row.name,
+                        'Position': 'Long' if position == 1 else 'Short',
+                        'Entry Price': entry_price, 'Exit Price': exit_price,
+                        'PnL': pnl, 'Exit Reason': exit_reason
+                    })
+                    position = 0
+                    entry_time = None
 
             # --- Handle Entries ---
             if position == 0:
