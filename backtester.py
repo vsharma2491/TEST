@@ -10,19 +10,11 @@
 # ------------------------------------------------------------------------------
 # These parameters define the core logic of the trading strategy.
 STRATEGY_PARAMETERS = {
-    # --- Crossover Logic Parameters ---
-    # These define the periods for the moving averages used in the crossover strategy.
-    # For a MACD-like strategy, these would be the fast, slow, and signal periods.
-    'fast_period': 12,          # Period for the fast moving average.
-    'slow_period': 26,          # Period for the slow moving average.
-    'signal_period': 9,         # Period for the signal line (e.g., for MACD).
-    'ma_type': 'EMA',           # Type of Moving Average to use: 'SMA' or 'EMA'.
-
-    # --- Trend Filter ---
-    # A long-term moving average can be used to filter trades.
-    # e.g., only take long trades when the price is above this MA.
-    'trend_filter_period': 200, # Period for the long-term trend-filtering MA.
-    'trend_filter_enabled': True, # Set to False to disable the trend filter.
+    # --- Squeeze Momentum Parameters ---
+    'bb_length': 20,
+    'bb_std': 2.0,
+    'kc_length': 20,
+    'kc_std': 1.5,
 }
 
 # ------------------------------------------------------------------------------
@@ -59,7 +51,7 @@ TRADE_PARAMETERS = {
 # ------------------------------------------------------------------------------
 # These parameters configure the backtesting engine and the optimization process.
 BACKTEST_PARAMETERS = {
-    'data_filepath': r"c:/Users/vivek/Desktop/algo/NIFTY DATA/NIFTY50-INDEX.csv",
+    'data_filepath': "NIFTY50-INDEX.csv",
     'start_date': '2024-01-01',     # The start date for the backtest.
     'end_date': '2024-12-31',       # The end date for the backtest.
     'use_multiprocessing': True,    # Set to True to speed up optimization.
@@ -69,9 +61,8 @@ BACKTEST_PARAMETERS = {
     # The backtester will run a separate test for each combination.
     # Format: 'parameter_name': [list_of_values_to_test]
     'optimization_grid': {
-        'fast_period': [10, 12, 15],
-        'slow_period': [25, 26, 30],
-        'signal_period': [9], # Keep signal constant for this example
+        'bb_length': [20, 30],
+        'kc_length': [20, 30],
     },
 
     # --- Optimization Ranking Metric ---
@@ -87,88 +78,11 @@ BACKTEST_PARAMETERS = {
 # ==============================================================================
 # This section defines the strategy logic. It is designed to be modular.
 # To create a new strategy, you can create a new class that follows the same
-# structure as CrossoverStrategy and then instantiate it in the backtesting engine.
+# structure and then instantiate it in the backtesting engine.
 
+from strategy import SqueezeMomentumStrategy
 import pandas as pd
 import numpy as np
-
-class CrossoverStrategy:
-    """
-    A strategy class that implements a moving average crossover system.
-    It generates trading signals based on the crossover of two moving averages
-    and can optionally use a third, longer-term MA as a trend filter.
-    """
-    def __init__(self, params):
-        """
-        Initializes the strategy with a given set of parameters.
-
-        Args:
-            params (dict): A dictionary containing all necessary strategy parameters,
-                           such as 'fast_period', 'slow_period', 'ma_type', etc.
-        """
-        self.params = params
-
-    def _calculate_ma(self, series, period, ma_type):
-        """Calculates a moving average of a given type."""
-        if ma_type.upper() == 'SMA':
-            return series.rolling(window=period).mean()
-        elif ma_type.upper() == 'EMA':
-            return series.ewm(span=period, adjust=False).mean()
-        else:
-            raise ValueError("ma_type must be either 'SMA' or 'EMA'")
-
-    def generate_signals(self, data):
-        """
-        Calculates indicators and generates trading signals.
-
-        Args:
-            data (pd.DataFrame): The input OHLCV data, must contain 'Close' prices.
-
-        Returns:
-            pd.DataFrame: The input DataFrame with added columns for indicators and signals.
-        """
-        try:
-            df = data.copy()
-
-            # --- Calculate Indicators ---
-            # Fast and slow moving averages for the crossover signal
-            df['ma_fast'] = self._calculate_ma(df['Close'], self.params['fast_period'], self.params['ma_type'])
-            df['ma_slow'] = self._calculate_ma(df['Close'], self.params['slow_period'], self.params['ma_type'])
-
-            # Optional trend-filtering moving average
-            if self.params.get('trend_filter_enabled', False):
-                df['ma_trend'] = self._calculate_ma(df['Close'], self.params['trend_filter_period'], self.params['ma_type'])
-
-            # --- Generate Crossover Conditions ---
-            # A crossover occurs when the relationship between fast and slow MAs changes
-            ma_fast_above_slow = df['ma_fast'] > df['ma_slow']
-            df['crossover_up'] = (ma_fast_above_slow) & (~ma_fast_above_slow.shift(1).fillna(False))
-            df['crossover_down'] = (~ma_fast_above_slow) & (ma_fast_above_slow.shift(1).fillna(False))
-
-            # --- Apply Trend Filter ---
-            # If the trend filter is enabled, we define bullish and bearish conditions
-            if self.params.get('trend_filter_enabled', False):
-                bullish_trend = df['Close'] > df['ma_trend']
-                bearish_trend = df['Close'] < df['ma_trend']
-            else:
-                # If disabled, the conditions are always true (no filtering)
-                bullish_trend = True
-                bearish_trend = True
-
-            # --- Define Final Entry and Exit Signals ---
-            # An entry signal is a crossover that aligns with the trend filter
-            df['long_entry_signal'] = df['crossover_up'] & bullish_trend
-            df['short_entry_signal'] = df['crossover_down'] & bearish_trend
-
-            # An exit signal is the opposite crossover
-            df['long_exit_signal'] = df['crossover_down']
-            df['short_exit_signal'] = df['crossover_up']
-
-            return df
-
-        except Exception as e:
-            print(f"Error generating signals: {e}")
-            return pd.DataFrame() # Return an empty DataFrame on error
 
 # This marks the end of Section 2.
 
@@ -246,7 +160,7 @@ class BacktestEngine:
         strategy_params, risk_params, trade_params = params_tuple
 
         # 2. Instantiate the strategy and generate signals
-        strategy = CrossoverStrategy(strategy_params)
+        strategy = SqueezeMomentumStrategy(strategy_params)
         signals_df = strategy.generate_signals(self.data)
         if signals_df.empty:
             return (strategy_params, []) # Return empty results if signal generation fails
@@ -437,7 +351,7 @@ class ResultsFormatter:
             p = res['params']
             m = res['metrics']
             rows.append([
-                f"fast={p['fast_period']}, slow={p['slow_period']}",
+                f"bb_length={p['bb_length']}, kc_length={p['kc_length']}",
                 m.get('Total Trades', 0),
                 f"{m.get('Win Rate', 0):.2%}",
                 f"{m.get('Total Return', 0):.2%}",
